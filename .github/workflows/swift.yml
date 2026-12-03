@@ -2,7 +2,7 @@ name: Swift
 
 on:
   push:
-    branches: [main, '1.0.1']
+    branches: [main, '1.0.1', remove-final-return]
     tags: ['v*']
   pull_request:
     branches: [main]
@@ -62,7 +62,7 @@ jobs:
           compression-level: 0
 
   release:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && (github.ref_name == 'main' || github.ref_name == '1.0.1' || github.ref_type == 'tag')
     needs: build
     runs-on: ubuntu-latest
     permissions:

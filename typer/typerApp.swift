@@ -3,6 +3,16 @@ import AppKit
 import Combine
 import ApplicationServices
 
+func prepareClipboardText(_ text: String, removeFinalReturn: Bool) -> String {
+    let normalizedText = text
+        .replacingOccurrences(of: "\r\n", with: "\n")
+        .replacingOccurrences(of: "\r", with: "\n")
+    if removeFinalReturn && normalizedText.hasSuffix("\n") {
+        return String(normalizedText.dropLast())
+    }
+    return normalizedText
+}
+
 // MARK: - Main App Entry Point
 @main
 struct typer: App {
@@ -55,6 +65,7 @@ struct typer: App {
 
             // 3. Settings Options
             Toggle("Preview before typing", isOn: $typerLogic.previewBeforeType)
+            Toggle("Remove final Return", isOn: $typerLogic.removeFinalReturn)
 
             Divider()
 
@@ -79,6 +90,12 @@ class TyperLogic: ObservableObject {
     @Published var previewBeforeType: Bool = UserDefaults.standard.object(forKey: "previewBeforeType") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(previewBeforeType, forKey: "previewBeforeType")
+        }
+    }
+
+    @Published var removeFinalReturn = UserDefaults.standard.bool(forKey: "removeFinalReturn") {
+        didSet {
+            UserDefaults.standard.set(removeFinalReturn, forKey: "removeFinalReturn")
         }
     }
     
@@ -201,11 +218,17 @@ class TyperLogic: ObservableObject {
             return
         }
 
+        let clipboardText = prepareClipboardText(rawText, removeFinalReturn: removeFinalReturn)
+        guard !clipboardText.isEmpty else {
+            NSSound.beep()
+            return
+        }
+
         // 3. Show Preview Dialog IF Enabled
         if previewBeforeType {
             let alert = NSAlert()
             alert.messageText = "Confirm AutoType into \(app.localizedName ?? "Target App")"
-            alert.informativeText = "Review the text below before typing (\(rawText.count) characters):"
+            alert.informativeText = "Review the text below before typing (\(clipboardText.count) characters):"
             alert.alertStyle = .informational
             alert.addButton(withTitle: "Type Text") // Default button (Enter)
             alert.addButton(withTitle: "Cancel")    // Cancel button (Esc)
@@ -228,7 +251,7 @@ class TyperLogic: ObservableObject {
             textView.textContainer?.widthTracksTextView = true
             
             // Set monospaced font & text content
-            textView.string = rawText
+            textView.string = clipboardText
             textView.isEditable = false
             textView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
 
@@ -246,11 +269,6 @@ class TyperLogic: ObservableObject {
         }
 
         // 4. Proceed with typing execution
-        // Normalize line endings
-        let clipboardText = rawText
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-
         // A modal preview can process another trigger while it is open.
         guard !isTyping else { return }
         isTyping = true
