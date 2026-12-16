@@ -44,6 +44,13 @@ struct typer: App {
                 Divider()
             }
 
+            Button("Copy from Screen") {
+                typerLogic.copyFromScreen()
+            }
+            .keyboardShortcut("c", modifiers: [.control, .option])
+
+            Divider()
+
             // 2. Active Targets
             Text("Select target to type into:")
                 .font(.caption2)
@@ -110,6 +117,7 @@ class TyperLogic: ObservableObject {
     ]
 
     private var globalMonitor: Any?
+    private let screenTextCopier = ScreenTextCopier()
     private let typingQueue = DispatchQueue(label: "AutoTyper.typing", qos: .userInitiated)
     private var isTyping = false
     
@@ -178,12 +186,22 @@ class TyperLogic: ObservableObject {
             let hasControl = flags.contains(.control)
             let hasOption = flags.contains(.option)
 
-            if isVKey && hasControl && hasOption {
+            if event.keyCode == 8 && flags == [.control, .option] { // 'C' key
+                DispatchQueue.main.async {
+                    self?.copyFromScreen()
+                }
+            } else if isVKey && hasControl && hasOption {
                 DispatchQueue.main.async {
                     self?.triggerAutoTypeForActiveApp()
                 }
             }
         }
+    }
+
+    func copyFromScreen() {
+        // Avoid capturing or changing the clipboard during an active typing run.
+        guard !isTyping else { NSSound.beep(); return }
+        screenTextCopier.copyFromScreen()
     }
 
     private func triggerAutoTypeForActiveApp() {
@@ -199,7 +217,7 @@ class TyperLogic: ObservableObject {
 
     // MARK: - Core Typing Engine
     func typeClipboard(into app: NSRunningApplication) {
-        guard !isTyping else {
+        guard !isTyping, !screenTextCopier.isBusy else {
             NSSound.beep()
             return
         }
@@ -270,7 +288,7 @@ class TyperLogic: ObservableObject {
 
         // 4. Proceed with typing execution
         // A modal preview can process another trigger while it is open.
-        guard !isTyping else { return }
+        guard !isTyping, !screenTextCopier.isBusy else { return }
         isTyping = true
         app.activate()
 

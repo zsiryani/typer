@@ -2,7 +2,7 @@ name: Swift
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/copy-from-screen]
   workflow_dispatch:
 
 permissions:
@@ -59,7 +59,7 @@ jobs:
           compression-level: 0
 
   release:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:
