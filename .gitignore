@@ -2,3 +2,6 @@
 .build/
 xcuserdata/
 *.xcuserstate
+/target/
+/dist/
+/build/

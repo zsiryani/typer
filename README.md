@@ -1,121 +1,114 @@
-# AutoTyper (`typer`)
+# AutoTyper — Rust edition
 
-**AutoTyper** is a lightweight, native macOS menu bar utility designed to bypass remote screen-sharing clipboard limitations. When controlling a remote participant's screen in applications like Zoom, Microsoft Teams, or Webex, direct clipboard sharing is often disabled or unsupported. 
+A macOS menu bar / Windows system tray utility that types your clipboard as throttled physical keystrokes into VS Code, Cursor, Zoom, Teams, or Webex. It also copies text from a selected screen region using on-device OCR.
 
-AutoTyper acts as a virtual human keyboard, taking your local clipboard contents and simulating throttled hardware keystrokes line-by-line directly into the remote session or active target application.
+This branch rewrites the application in **Rust**, using **egui/eframe** for preview and settings windows and **tray-icon/muda** for native tray menus. The original Swift application is preserved in [`legacy/macos/`](legacy/macos/).
 
----
+> **Migration status:** the shared engine is unit-tested, and the macOS and Windows backends have been cross-target type-checked and linted. Native GUI, permissions, OCR, packaging, and remote-session forwarding still require real-device validation. See [the test checklist](docs/testing.md). Do not first test with secrets or a live terminal.
 
-## Key Features
+## Features
 
-* **Menu Bar Status Item:** Lives unobtrusively in your macOS status bar (`MenuBarExtra`).
-* **Global Hotkey Support:** Trigger typing instantly with **`Control` + `Option` + `V`** (`⌃ ⌥ V`).
-* **Copy from Screen:** Press **`Control` + `Option` + `C`** (`⌃ ⌥ C`) or choose **Copy from Screen** in the menu, then drag a rectangle to copy text from any visible content, including images and remote screens. Uses on-device Apple Vision OCR.
-* **Focus Safety Switch:** Automatically cancels typing the exact millisecond you switch windows or click away, preventing text leakage into unrelated applications.
-* **Native Keycode Injection:** Uses US physical keycodes for printable ASCII, Return, and Tab, with explicit Shift press/release events for uppercase letters and shifted symbols.
-* **Throttled Delivery:** Spaces key and modifier transitions by 10ms, with another 20ms between characters, to give remote sessions time to process events.
-* **Smart App Targeting:** Automatically detects and filters active remote desktop/meeting apps (Zoom, Teams, Webex, VS Code).
-
----
+- Tray menu with discovered supported target windows.
+- **Ctrl+Alt+V:** type the clipboard into the active supported target. On macOS, Alt is Option.
+- **Ctrl+Alt+C:** drag a screen region and copy its recognized text.
+- **Ctrl+Alt+Escape:** stop typing. Escape cancels a preview or screen selection.
+- Read-only clipboard preview, enabled by default.
+- Normalize CRLF/CR to LF; optionally remove **exactly one** final Return.
+- Physical US-keyboard events for printable ASCII, Return, and Tab, including explicit Shift transitions.
+- Unicode fallback for other characters, intended for compatible local applications.
+- 10 ms between key/modifier transitions, plus a configurable per-character delay (20 ms by default).
+- One operation at a time; window-focus checks during typing; release of held keys on cancellation and errors.
+- Local settings persistence. Clipboard contents are not saved to settings or logged.
 
 ## Requirements
 
-* **macOS:** 14.0 (Sonoma) or newer.
-* **Xcode:** Version 15.0 or newer (for building from source).
-* **Permissions:** **Accessibility** privileges enabled in System Settings. **Screen Recording** permission is also required for Copy from Screen.
+### macOS
 
----
+- macOS 14 or newer; Apple Silicon or Intel.
+- **Accessibility** permission for typing and target-window inspection.
+- **Screen Recording** permission for screen OCR.
+- Xcode Command Line Tools and current stable Rust to build.
 
-## Build & Setup Instructions
+Install the bundled app in a stable location, then enable it in **System Settings → Privacy & Security → Accessibility / Screen Recording**. Restart after granting permission. Replacing an ad-hoc-signed build may require removing and re-adding its permission entries.
 
-### Download a CI build
+### Windows
 
-After a successful build, open **GitHub → Actions → Swift → the workflow run → Artifacts** and download `typer-macos-universal`. Extract the artifact, then extract `typer-macos-universal.zip` to get `typer.app`. The app supports Apple Silicon and Intel Macs running macOS 14 or newer. Builds use ad-hoc signing and are not Apple-notarized; macOS may require approval in **System Settings → Privacy & Security** before opening the app. Grant Accessibility permission as described below.
+- Windows 10/11 desktop; x64 is the initial CI distribution target.
+- An installed Windows OCR language matching the content. See **Settings → Time & language → Language & region**.
+- Current stable Rust and the **Desktop development with C++** Visual Studio Build Tools workload to build with the MSVC toolchain.
 
-The workflow runs automatically on pushes to `main` and `feature/copy-from-screen`. To test and build another branch, open **GitHub → Actions → Swift → Run workflow** and select that branch. Manual runs upload an Actions artifact.
+Windows restricts input injection into elevated applications and secure desktops. Run the target normally rather than elevating AutoTyper. Signing is not yet configured; downloaded builds may trigger SmartScreen.
 
-Every successful push to `main` updates the `build-main` rolling prerelease with the app ZIP, SHA-256 checksum, and built commit. The rolling release tag stays at the commit that first created it. Use the commit in the release notes to identify the current download.
+## Build and run
 
-### 1. Clone & Open Project
-1. Clone or download this repository.
-2. Open `typer.xcodeproj` in Xcode.
+On macOS or Windows:
 
-### 2. Configure App Agent Mode (Hide Dock Icon)
-To ensure the app only runs in the menu bar without appearing in the Dock:
-1. Open the project configuration in Xcode.
-2. Go to the **Info** tab.
-3. Verify or add the key: `Application is agent (UIElement)` set to `YES`.
-
-### 3. Build & Run
-1. Select your target (My Mac) and press **`Cmd + R`** to build and run the app.
-
----
-
-## Granting Accessibility Permissions
-
-Because AutoTyper injects low-level system keyboard events (`CGEvent`) and listens for global hotkeys (`NSEvent`), macOS security requires explicit Accessibility authorization.
-
-1. Open **System Settings** > **Privacy & Security** > **Accessibility**.
-2. Click the **`+` (Plus)** button at the bottom of the list.
-3. Locate and select **`typer.app`** (or select **Xcode** if running directly from the IDE during development).
-4. Ensure the toggle switch next to **`typer`** is enabled (blue).
-
-> **Note:** If you re-compile or clean-build the project in Xcode, macOS may invalidate the previous binary signature. If typing stops working, remove `typer` from the Accessibility list using the **`-` (Minus)** button and re-add it.
-
----
-
-## How to Use
-
-1. Copy any text or code snippet to your local clipboard (`Cmd + C`).
-2. Focus the target window (e.g., Zoom Screen Share window or VS Code).
-3. Trigger typing in one of two ways:
-   * Press **`Control` + `Option` + `V`** (`⌃ ⌥ V`).
-   * Click the **AutoTyper** menu bar icon (`keyboard`) and select your target application from the drop-down menu.
-4. AutoTyper will bring the target window to the front and type out your clipboard contents.
-
-For remote typing, select **English (US)** as the active input layout on the remote computer. Physical key events are interpreted using that computer's layout. Non-ASCII characters retain Unicode event delivery for compatible local apps; remote apps may not forward that text correctly. Only one typing run can be active at a time.
-
-To check a remote session, type `-D | \\ { [ } ] ABC xyz !@#$%^&*()_+` into an empty text editor and compare the result. Automated tests check the key mapping, Shift event order, and release of held keys when focus changes; they do not exercise Zoom forwarding.
-
----
-
-## Copy from Screen
-
-1. Choose **Copy from Screen** in the menu or press **Control + Option + C** from any application (the global shortcut requires Accessibility permission).
-2. On first use, allow typer in **System Settings → Privacy & Security → Screen Recording** (called **Screen & System Audio Recording** on newer macOS versions), then restart typer.
-3. Click and drag a rectangle around the text you want, then release the mouse. Press **Escape** to cancel.
-4. Recognized text is copied to your clipboard, ready to paste or auto-type. Images and remote-session text work too; recognition accuracy depends on text size and clarity.
-
-Recognition runs locally with Apple Vision; nothing is uploaded. Temporary captures are deleted after processing. Cancelling or finding no text leaves the clipboard unchanged. Protected content may not be capturable.
-
-The Xcode app is intentionally not App Sandbox-enabled: the system interactive `screencapture` tool needs access outside an app sandbox. macOS Screen Recording and Accessibility privacy permissions still apply.
-
-## Target Applications
-
-By default, AutoTyper is configured to recognize:
-* **Visual Studio Code** (`com.microsoft.VSCode`)
-* **Zoom** (`us.zoom.xos`)
-* **Microsoft Teams (New)** (`com.microsoft.teams2`)
-* **Microsoft Teams (Classic)** (`com.microsoft.teams`)
-* **Cisco Webex** (`com.cisco.webexmeetingsapp`)
-
-You can add additional target bundle identifiers in `TyperLogic.swift` under the `targetBundleIDs` set.
-
-## Command Line Build (`xcodebuild`)
-
-You can build the project from Terminal using `xcodebuild`:
-
-```bash
-# Clone and enter directory
-cd /path/to/typer
-
-# Build Release binary to a local ./build folder
-xcodebuild build \
-  -project typer.xcodeproj \
-  -scheme typer \
-  -configuration Release \
-  -derivedDataPath ./build
-
-# Launch the built application
-open ./build/Build/Products/Release/typer.app
+```sh
+cargo run --locked --release
 ```
+
+The settings window opens on startup. Close it or choose **Hide to tray** to keep the utility running. Choose **Quit** from the tray to exit; during typing, stop first and wait for key cleanup.
+
+On macOS, use the app bundle below for stable permission management. A terminal-launched development binary can have different privacy-permission behavior.
+
+### Universal macOS app
+
+Run on a Mac:
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+export MACOSX_DEPLOYMENT_TARGET=14.0
+cargo build --locked --release --target aarch64-apple-darwin
+cargo build --locked --release --target x86_64-apple-darwin
+bash packaging/macos/bundle.sh
+open dist/AutoTyper.app
+```
+
+The script creates an ad-hoc-signed universal `.app`, ZIP, and checksum. It does **not** notarize the app. Developer ID signing/notarization is required for a smoother public macOS distribution.
+
+### Windows executable
+
+```powershell
+cargo build --locked --release
+.\target\release\typer.exe
+```
+
+The application runs without a console window. The CI ZIP names the executable `AutoTyper.exe`; no installer or code-signing certificate is configured yet.
+
+### CI downloads
+
+The **Rust** GitHub Actions workflow tests/builds native macOS and Windows targets and uploads `typer-macos-universal` and `typer-windows-x64` artifacts. It runs on pushes to `main` and `rewrite/rust-cross-platform`, pull requests, or manual dispatch. This workflow does not publish releases.
+
+## Usage and safety
+
+1. Copy text locally.
+2. Focus the intended target window and press **Ctrl+Alt+V**, or choose a target from the tray.
+3. Review the text and click **Type Text**.
+4. Release shortcut modifiers and leave the target focused until delivery finishes.
+
+Use **English (US)** as the receiving computer's keyboard layout (including local targets), and turn **Caps Lock off** on both ends. Physical events are interpreted by the receiving computer's layout and lock-key state. Unicode delivery may work locally but may not be forwarded by remote clients.
+
+The engine checks the foreground window, not merely whether the application is active. Windows uses the foreground `HWND` and process ID; macOS compares retained Accessibility window identities. Changing windows within the same application should therefore stop delivery too. These are polling checks: focus changes can race a key event, so this is a risk reduction, **not an absolute guarantee against text leakage**. Clicking another control within the same window is not detected.
+
+Use **Ctrl+Alt+Escape** to stop. Return and Tab remain real keystrokes: Returns can execute commands, and Tabs can move focus. Preview carefully, especially before typing into terminals or forms.
+
+### Copy from Screen
+
+Press **Ctrl+Alt+C**, drag around text, and release. **Escape** cancels; on Windows, right-click also cancels. Cancelling or finding no text leaves the clipboard unchanged.
+
+- **macOS:** system interactive `screencapture` selection and Apple Vision recognition. Temporary images are deleted after processing.
+- **Windows:** native virtual-desktop selection overlay, GDI capture, and Windows OCR. Captures stay in memory; very large regions are rejected.
+
+No recognition service or network upload is used. Protected content may not be capturable. Windows OCR has an image-size limit; choose a smaller region when prompted.
+
+## Development
+
+```sh
+cargo fmt --all --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+Shared engine tests also run on Linux, without GUI dependencies. The Linux executable deliberately exits with an unsupported-platform message; Linux desktop support is not implemented.
+
+See [architecture](docs/architecture.md) and [manual validation](docs/testing.md). Existing Swift settings are not automatically imported.

@@ -1,0 +1,81 @@
+name: Rust
+
+on:
+  push:
+    branches: [main, rewrite/rust-cross-platform]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Shared engine (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+  desktop:
+    name: Desktop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Test shared engine and compile native integrations
+        run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Build universal macOS app
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --locked --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
+          bash packaging/macos/bundle.sh
+      - name: Upload macOS app
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: typer-macos-universal
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+
+      - name: Build Windows app
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked --release
+          New-Item -ItemType Directory -Force dist
+          Copy-Item target/release/typer.exe dist/AutoTyper.exe
+          Copy-Item README.md dist/README.md
+          Compress-Archive -Path dist/AutoTyper.exe,dist/README.md -DestinationPath dist/typer-windows-x64.zip
+          (Get-FileHash dist/typer-windows-x64.zip -Algorithm SHA256).Hash.ToLower() + '  typer-windows-x64.zip' | Set-Content dist/typer-windows-x64.zip.sha256
+      - name: Upload Windows app
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: typer-windows-x64
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
