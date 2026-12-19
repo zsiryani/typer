@@ -224,7 +224,7 @@ impl App {
                             confirm = ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("Type text  →").color(BG).strong(),
+                                        RichText::new("Type Text").color(BG).strong(),
                                     )
                                     .fill(ACCENT),
                                 )
@@ -316,7 +316,7 @@ impl App {
                                 muted(ui, "Or focus a supported app and press Ctrl + Alt + V.");
                                 for target in &self.targets {
                                     let label = if target.name.chars().count() > 70 { format!("{}…", target.name.chars().take(67).collect::<String>()) } else { target.name.clone() };
-                                    if ui.add_sized([ui.available_width(), 52.0], egui::Button::new(format!("{label}   →")).fill(SURFACE).stroke(Stroke::new(1.0_f32, BORDER)).corner_radius(10)).clicked() {
+                                    if ui.add_sized([ui.available_width(), 52.0], egui::Button::new(label).fill(SURFACE).stroke(Stroke::new(1.0_f32, BORDER)).corner_radius(10)).clicked() {
                                         action = Some(Action::Type(Destination::Candidate(target.clone())));
                                     }
                                 }
@@ -330,7 +330,7 @@ impl App {
                             }
                         }
                         ui.add_space(10.0);
-                        if ui.add_sized([ui.available_width(), 42.0], egui::Button::new(RichText::new("Copy text from screen   ↗").color(TEXT)).fill(Color32::from_rgb(39, 67, 109))).clicked() { action = Some(Action::Copy); }
+                        if ui.add_sized([ui.available_width(), 42.0], egui::Button::new(RichText::new("Copy text from screen").color(TEXT)).fill(Color32::from_rgb(39, 67, 109))).clicked() { action = Some(Action::Copy); }
                     });
                     ui.add_space(14.0);
                     ui.label(RichText::new("QUICK SHORTCUTS").size(11.0).strong().color(MUTED));
