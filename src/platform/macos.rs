@@ -1,4 +1,4 @@
-use super::{allowed_application, Target};
+use super::{Target, TargetCandidate};
 use anyhow::{anyhow, bail, Context, Result};
 use objc2::{rc::autoreleasepool, AnyThread, ClassType};
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
@@ -23,6 +23,7 @@ extern "C" {
     fn CGRequestScreenCaptureAccess() -> bool;
     fn AXUIElementCreateApplication(pid: i32) -> CF;
     fn AXUIElementCopyAttributeValue(element: CF, attribute: CF, value: *mut CF) -> i32;
+    fn AXUIElementSetAttributeValue(element: CF, attribute: CF, value: CF) -> i32;
     fn AXUIElementSetMessagingTimeout(element: CF, timeout: f32) -> i32;
     fn CGEventSourceCreate(state: i32) -> CF;
     fn CGEventCreateKeyboardEvent(source: CF, key: u16, down: bool) -> CF;
@@ -36,7 +37,7 @@ extern "C" {
 extern "C" {
     fn CFRelease(value: CF);
     fn CFEqual(a: CF, b: CF) -> u8;
-    fn CFHash(value: CF) -> usize;
+    static kCFBooleanTrue: CF;
 }
 
 pub fn permissions() -> Result<()> {
@@ -77,60 +78,153 @@ impl Drop for FocusWindow {
         }
     }
 }
-fn focused_window(pid: u32) -> Option<FocusWindow> {
+fn focused_window(pid: u32) -> Result<FocusWindow> {
     unsafe {
         let app = AXUIElementCreateApplication(pid as i32);
         if app.is_null() {
-            return None;
+            bail!("Could not create Accessibility reference for process {pid}");
         }
-        AXUIElementSetMessagingTimeout(app, 0.1);
+        // Discovery no longer uses AX. Only explicit preparation and safety checks
+        // query it; allow more than the original aggressive 100 ms timeout.
+        AXUIElementSetMessagingTimeout(app, 0.25);
         let attribute = objc2_foundation::ns_string!("AXFocusedWindow");
         let mut window = std::ptr::null();
         let status =
             AXUIElementCopyAttributeValue(app, (attribute as *const NSString).cast(), &mut window);
         CFRelease(app);
         if status != 0 || window.is_null() {
-            return None;
+            if !window.is_null() {
+                CFRelease(window);
+            }
+            let reason = match status {
+                -25204 => "application Accessibility query did not complete",
+                -25205 => "application does not expose a focused window",
+                -25211 => "Accessibility access is disabled",
+                -25212 | 0 => "application has no focused window",
+                _ => "Accessibility window query failed",
+            };
+            bail!("{reason} (AX error {status})");
         }
-        Some(FocusWindow(window))
+        Ok(FocusWindow(window))
     }
 }
 fn same_focused_window(target: &Target) -> bool {
-    focused_window(target.pid)
-        .is_some_and(|window| unsafe { CFEqual(window.0, target.focus.0) != 0 })
+    focused_window(target.pid).is_ok_and(|window| unsafe { CFEqual(window.0, target.focus.0) != 0 })
 }
-fn target(app: &NSRunningApplication) -> Option<Target> {
+fn candidate(app: &NSRunningApplication) -> Option<TargetCandidate> {
     let identity = app.bundleIdentifier()?.to_string();
-    if !allowed_application(&identity) {
-        return None;
-    }
-    let pid = app.processIdentifier() as u32;
-    let focus = focused_window(pid)?;
-    Some(Target {
-        window: unsafe { CFHash(focus.0) } as u64,
-        focus: Arc::new(focus),
-        pid,
-        name: app
-            .localizedName()
-            .map(|n| n.to_string())
-            .unwrap_or(identity),
-    })
+    let name = app.localizedName().map(|name| name.to_string());
+    // Listing a running app must not require AXFocusedWindow to be available.
+    TargetCandidate::from_application(app.processIdentifier() as u32, &identity, name.as_deref())
 }
-pub fn targets() -> Vec<Target> {
+pub fn targets() -> Vec<TargetCandidate> {
     autoreleasepool(|_| {
         NSWorkspace::sharedWorkspace()
             .runningApplications()
             .iter()
-            .filter_map(|app| target(&app))
+            .filter_map(|app| candidate(&app))
             .collect()
     })
 }
-pub fn active_target() -> Option<Target> {
+pub fn active_target() -> Result<Option<Target>> {
+    autoreleasepool(|_| {
+        let Some(candidate) = NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .and_then(|app| candidate(&app))
+        else {
+            return Ok(None);
+        };
+        permissions()?;
+        enable_manual_accessibility(candidate.pid);
+        let focus = focused_window(candidate.pid).with_context(|| format!(
+            "Found {}, but could not inspect the hotkey window. Check Accessibility permission, or select the application from the tray to retry", candidate.name
+        ))?;
+        if frontmost_pid() != Some(candidate.pid) {
+            bail!("Target lost focus while reading the hotkey window; try again");
+        }
+        Ok(Some(Target {
+            focus: Arc::new(focus),
+            pid: candidate.pid,
+            name: candidate.name,
+        }))
+    })
+}
+fn frontmost_pid() -> Option<u32> {
     autoreleasepool(|_| {
         NSWorkspace::sharedWorkspace()
             .frontmostApplication()
-            .and_then(|app| target(&app))
+            .map(|app| app.processIdentifier() as u32)
     })
+}
+fn enable_manual_accessibility(pid: u32) {
+    // Electron/Chromium apps can defer exposing their AX tree until an assistive
+    // client opts in. Do this only for an explicitly selected supported app.
+    unsafe {
+        let app = AXUIElementCreateApplication(pid as i32);
+        if app.is_null() {
+            return;
+        }
+        AXUIElementSetMessagingTimeout(app, 0.25);
+        let attribute = objc2_foundation::ns_string!("AXManualAccessibility");
+        // Native apps may reject this optional attribute; the actual focused-window
+        // query below remains authoritative and reports its error if unavailable.
+        AXUIElementSetAttributeValue(app, (attribute as *const NSString).cast(), kCFBooleanTrue);
+        CFRelease(app);
+    }
+}
+pub fn resolve_target(candidate: TargetCandidate, cancel: &AtomicBool) -> Result<Target> {
+    permissions()?;
+    if cancel.load(Ordering::Relaxed) {
+        bail!("Target preparation cancelled");
+    }
+    autoreleasepool(|_| -> Result<()> {
+        let app =
+            NSRunningApplication::runningApplicationWithProcessIdentifier(candidate.pid as i32)
+                .ok_or_else(|| anyhow!("The target application has exited"))?;
+        if !app
+            .bundleIdentifier()
+            .is_some_and(|id| id.to_string().eq_ignore_ascii_case(&candidate.identity))
+        {
+            bail!("The target application has changed; select it again");
+        }
+        enable_manual_accessibility(candidate.pid);
+        #[allow(deprecated)]
+        if frontmost_pid() != Some(candidate.pid)
+            && !app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps)
+        {
+            bail!(
+                "Could not activate {}. Focus its window and use Ctrl+Option+V.",
+                candidate.name
+            );
+        }
+        Ok(())
+    })?;
+    // Inactive apps and Electron AX initialization need time to expose the key
+    // window. This runs on a worker, not the UI/discovery thread.
+    let start = std::time::Instant::now();
+    let mut last_error = "target application did not become active".to_owned();
+    while start.elapsed() < std::time::Duration::from_secs(2) {
+        if cancel.load(Ordering::Relaxed) {
+            bail!("Target preparation cancelled");
+        }
+        if frontmost_pid() == Some(candidate.pid) {
+            match focused_window(candidate.pid) {
+                Ok(focus) => {
+                    if frontmost_pid() != Some(candidate.pid) {
+                        bail!("Target lost focus while preparing; try again");
+                    }
+                    return Ok(Target {
+                        focus: Arc::new(focus),
+                        pid: candidate.pid,
+                        name: candidate.name,
+                    });
+                }
+                Err(error) => last_error = error.to_string(),
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    bail!("Found {}, but could not inspect its window: {last_error}. Open a normal document/meeting window and allow the new AutoTyper app in System Settings → Privacy & Security → Accessibility. Screen Recording permission alone is not enough.", candidate.name)
 }
 pub fn is_focused(target: &Target) -> bool {
     autoreleasepool(|_| {

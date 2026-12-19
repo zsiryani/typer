@@ -8,7 +8,7 @@ This branch rewrites the application in **Rust**, using **egui/eframe** for prev
 
 ## Features
 
-- Tray menu with discovered supported target windows.
+- Tray menu listing supported running applications on macOS and supported windows on Windows.
 - **Ctrl+Alt+V:** type the clipboard into the active supported target. On macOS, Alt is Option.
 - **Ctrl+Alt+C:** drag a screen region and copy its recognized text.
 - **Ctrl+Alt+Escape:** stop typing. Escape cancels a preview or screen selection.
@@ -83,10 +83,12 @@ The **Rust** GitHub Actions workflow tests/builds native macOS and Windows targe
 
 1. Copy text locally.
 2. Focus the intended target window and press **Ctrl+Alt+V**, or choose a target from the tray.
-3. Review the text and click **Type Text**.
+3. AutoTyper resolves the selected window, then shows the preview. On macOS, selecting an app can bring it forward before preview; no keystrokes are sent yet. Review the text and click **Type Text**.
 4. Release shortcut modifiers and leave the target focused until delivery finishes.
 
 Use **English (US)** as the receiving computer's keyboard layout (including local targets), and turn **Caps Lock off** on both ends. Physical events are interpreted by the receiving computer's layout and lock-key state. Unicode delivery may work locally but may not be forwarded by remote clients.
+
+On macOS, discovering an application does not depend on Accessibility inspection. If its window cannot be inspected, selecting it reports a specific error instead of silently hiding the app. Screen Recording permission for OCR does not grant Accessibility permission.
 
 The engine checks the foreground window, not merely whether the application is active. Windows uses the foreground `HWND` and process ID; macOS compares retained Accessibility window identities. Changing windows within the same application should therefore stop delivery too. These are polling checks: focus changes can race a key event, so this is a risk reduction, **not an absolute guarantee against text leakage**. Clicking another control within the same window is not detected.
 

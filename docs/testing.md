@@ -10,7 +10,7 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-Linux runs the shared tests without GUI libraries. Native CI compiles each backend and runs the same tests. Tests cover newline normalization, removal of exactly one final Return, ASCII coverage, reported symbol mappings, Shift order, inactive-target cancellation, focus-loss cleanup, injection failure, modifier waiting, and settings defaults. They do not inject input into real applications.
+Linux runs the shared tests without GUI libraries. Native CI compiles each backend and runs the same tests. Tests cover newline normalization, removal of exactly one final Return, ASCII coverage, reported symbol mappings, Shift order, inactive-target cancellation, focus-loss cleanup, injection failure, modifier waiting, settings defaults, and supported-app discovery from metadata without a focused window. They do not inject input into real applications.
 
 For API checking from another supported Rust host:
 
@@ -32,6 +32,7 @@ Cross-checks are not executable builds or runtime tests. Linking macOS bundles r
 - [ ] Preview matches the prepared clipboard and supports selecting/scrolling text without editing it.
 - [ ] Cancel/close preview sends no keyboard events.
 - [ ] Confirmation reactivates the correct window; a closed/stale target is rejected.
+- [ ] Trigger the typing hotkey and immediately switch windows within the same application: preparation must not retarget the new window, including with preview disabled.
 - [ ] Trigger modifiers held down prevent typing until released, or time out safely.
 - [ ] A second trigger cannot overlap a preview, typing run, or screen capture.
 - [ ] Switch applications during typing: no additional characters should intentionally be started after focus loss is observed; held keys are released.
@@ -58,7 +59,11 @@ Record client/OS versions and results for Zoom, new Teams, Webex, and any remote
 
 - [ ] Test Apple Silicon and Intel builds, ideally on macOS 14 and a current macOS version.
 - [ ] Universal bundle launches and has no persistent Dock icon.
-- [ ] Missing Accessibility permission is explained, and granting it + restart enables target inspection and typing.
+- [ ] Without Accessibility permission, supported running applications still appear in the list. Selecting one explains the missing permission instead of reporting no supported windows; granting permission + restart enables target inspection and typing.
+- [ ] While AutoTyper is frontmost, inactive VS Code/Cursor/Zoom apps remain listed. Selecting one resolves its window on a worker and shows a preview without typing.
+- [ ] Cold-start Electron apps expose their focused window after manual AX opt-in/retry, or show an explicit AX error; they never silently disappear from the list.
+- [ ] Screen Recording permission alone permits OCR but does not bypass the Accessibility requirement for typing.
+- [ ] Stop during preparation sends no keystrokes, including when a worker reply arrives at the same time.
 - [ ] Missing Screen Recording permission prompts correctly; restart after permission change.
 - [ ] Screen selection, Escape cancellation, blank image, and multi-line Vision recognition work.
 - [ ] Clipboard remains unchanged on cancellation/no recognized text.

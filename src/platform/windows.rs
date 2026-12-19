@@ -1,4 +1,4 @@
-use super::{allowed_application, Target};
+use super::{Target, TargetCandidate};
 use anyhow::{bail, Context, Result};
 use std::{
     mem::size_of,
@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 use typer::core::{Key, Keyboard};
+use typer::targets::allowed_application;
 use windows::{
     core::{w, BOOL, PWSTR},
     Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap},
@@ -30,7 +31,7 @@ pub fn permissions() -> Result<()> {
     Ok(())
 }
 
-unsafe fn window_target(hwnd: HWND) -> Option<Target> {
+unsafe fn window_target(hwnd: HWND) -> Option<TargetCandidate> {
     if !IsWindowVisible(hwnd).as_bool()
         || GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| !owner.0.is_null())
     {
@@ -60,9 +61,10 @@ unsafe fn window_target(hwnd: HWND) -> Option<Target> {
         return None;
     }
     let title_len = title.iter().position(|c| *c == 0).unwrap_or(title.len());
-    Some(Target {
+    Some(TargetCandidate {
         window: hwnd.0 as u64,
         pid,
+        identity: identity.to_owned(),
         name: format!(
             "{} — {}",
             identity.trim_end_matches(".exe"),
@@ -72,20 +74,42 @@ unsafe fn window_target(hwnd: HWND) -> Option<Target> {
 }
 unsafe extern "system" fn enumerate(hwnd: HWND, param: LPARAM) -> BOOL {
     if let Some(target) = window_target(hwnd) {
-        (*(param.0 as *mut Vec<Target>)).push(target);
+        (*(param.0 as *mut Vec<TargetCandidate>)).push(target);
     }
     true.into()
 }
-pub fn targets() -> Vec<Target> {
-    let mut targets: Vec<Target> = Vec::new();
+pub fn targets() -> Vec<TargetCandidate> {
+    let mut targets: Vec<TargetCandidate> = Vec::new();
     unsafe {
         let _ = EnumWindows(Some(enumerate), LPARAM(&mut targets as *mut _ as isize));
     }
     targets.sort_by(|a, b| a.name.cmp(&b.name));
     targets
 }
-pub fn active_target() -> Option<Target> {
-    unsafe { window_target(GetForegroundWindow()) }
+pub fn active_target() -> Result<Option<Target>> {
+    let Some(candidate) = (unsafe { window_target(GetForegroundWindow()) }) else {
+        return Ok(None);
+    };
+    let target = resolve_target(candidate, &AtomicBool::new(false))?;
+    if !is_focused(&target) {
+        bail!("Target lost focus while reading the hotkey window; try again");
+    }
+    Ok(Some(target))
+}
+pub fn resolve_target(candidate: TargetCandidate, cancel: &AtomicBool) -> Result<Target> {
+    if cancel.load(Ordering::Relaxed) {
+        bail!("Target preparation cancelled");
+    }
+    let current = unsafe { window_target(HWND(candidate.window as *mut _)) }
+        .context("The target window has closed or is no longer supported")?;
+    if current.pid != candidate.pid || !current.identity.eq_ignore_ascii_case(&candidate.identity) {
+        bail!("The target process has changed; select it again");
+    }
+    Ok(Target {
+        window: current.window,
+        pid: current.pid,
+        name: current.name,
+    })
 }
 pub fn is_focused(target: &Target) -> bool {
     unsafe {

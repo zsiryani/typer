@@ -4,6 +4,7 @@
 
 - `src/core.rs`: text normalization, persisted settings schema, USB HID-based US key planning, cancellable typing, and key cleanup. Independent of desktop APIs.
 - `src/ui.rs`: egui preview/settings, native tray menus, clipboard, shortcut registration, persisted settings, and operation coordination.
+- `src/targets.rs`: pure application-metadata discovery and allowlist. A discoverable candidate is separate from a verified keyboard destination.
 - `src/platform/mod.rs`: target identity and shared activation/typing orchestration.
 - `src/platform/macos.rs`: AppKit application discovery, Accessibility window identity, CoreGraphics injection, system region selection, and Apple Vision OCR. No Swift helper is required.
 - `src/platform/windows.rs`: Win32 window/process discovery, scan-code injection, region-selection overlay, GDI capture, and WinRT OCR.
@@ -16,12 +17,12 @@
 The main thread owns the UI, tray, clipboard, settings, and state machine:
 
 ```text
-Idle → Preview → Typing → Idle
-Idle → Typing → Idle            (preview disabled)
+Idle → Preparing → Preview → Typing → Idle
+Idle → Preparing → Typing → Idle            (preview disabled)
 Idle → Capturing → Idle
 ```
 
-Only Idle accepts a new typing or capture request. Preview captures both the target identity and prepared clipboard text, so later clipboard changes do not replace the text being reviewed. Closing/cancelling preview drops that pending request.
+Only Idle accepts a new typing or capture request. Preparation snapshots clipboard text and resolves a tray-selected candidate to a verified native window on a worker; on macOS this can activate the selected application before preview. Hotkeys instead pin the exact foreground window immediately, before asynchronous work, and refuse a later window rather than silently retargeting it, including with preview disabled. Preview retains that exact target identity and text, so later clipboard changes do not replace the text being reviewed. Closing/cancelling preview drops that pending request. A stop request during preparation is not reset when a worker finishes or the preview is confirmed.
 
 Menu and global-hotkey callbacks send messages to the UI and explicitly wake egui. The stop hotkey also sets an atomic cancellation flag immediately. Workers send completion messages and wake egui; they do not manipulate UI objects or the clipboard.
 
@@ -41,7 +42,9 @@ Non-ASCII characters remain whole Rust Unicode scalar values through planning. B
 
 Windows captures a particular `HWND` plus its owner PID. Activation refuses stale windows, and each continuation check verifies the foreground window and PID.
 
-macOS captures a retained AX focused-window reference and compares it with `CFEqual` during delivery, together with the frontmost PID. AX references are immutable CoreFoundation objects retained for the run; no AppKit object is sent to the worker. Accessibility queries have a short messaging timeout and fail closed. App activation is refused if its remembered focused window differs from the preview target.
+macOS lists supported running applications using NSWorkspace metadata only. Inactive apps or failed AX queries must not disappear from discovery. On explicit selection, a worker opts into `AXManualAccessibility` where supported (for deferred Electron/Chromium accessibility), activates the selected application, and retries focused-window inspection for up to two seconds. Missing permission or unavailable AX windows produce an explicit error, including the AX error code, instead of an empty target list.
+
+Preparation captures a retained AX focused-window reference and compares it with `CFEqual` during delivery, together with the frontmost PID. AX references are immutable CoreFoundation objects retained for the run; no AppKit object is sent between threads. Queries have a 250 ms messaging timeout and fail closed. App activation after preview is refused if its remembered focused window differs from the preview target. There is no application-only fallback for typing.
 
 These checks are not atomic with global input injection and do not detect a change of editor/control within the same window. No backend can promise zero leakage into another control/window.
 

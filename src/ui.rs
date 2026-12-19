@@ -1,4 +1,4 @@
-use crate::platform::{self, Target};
+use crate::platform::{self, Target, TargetCandidate};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use eframe::egui::{self, ViewportCommand};
@@ -24,6 +24,7 @@ struct Pending {
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Work {
+    Preparing,
     Typing,
     Capturing,
 }
@@ -33,8 +34,13 @@ enum State {
     Working(Work),
 }
 #[derive(Clone)]
+enum Destination {
+    Candidate(TargetCandidate),
+    Bound(Target),
+}
+#[derive(Clone)]
 enum Action {
-    Type(Target),
+    Type(Destination),
     Copy,
     Settings,
     #[cfg(target_os = "macos")]
@@ -45,6 +51,7 @@ enum Action {
     Quit,
 }
 enum Reply {
+    Prepared(Result<Pending>),
     Typed(Result<()>),
     Captured(Result<Option<String>>),
 }
@@ -66,7 +73,7 @@ pub struct App {
     status: String,
     visible: bool,
     quitting: bool,
-    targets: Vec<Target>,
+    targets: Vec<TargetCandidate>,
     refreshed: Instant,
     tray: TrayIcon,
     menu_actions: Vec<(MenuId, Action)>,
@@ -190,11 +197,19 @@ impl App {
         menu.append(&PredefinedMenuItem::separator())?;
         for target in &self.targets {
             let item = MenuItem::new(&target.name, !busy, None);
-            actions.push((item.id().clone(), Action::Type(target.clone())));
+            actions.push((
+                item.id().clone(),
+                Action::Type(Destination::Candidate(target.clone())),
+            ));
             menu.append(&item)?;
         }
         if self.targets.is_empty() {
-            menu.append(&MenuItem::new("No supported target windows", false, None))?;
+            let message = if cfg!(target_os = "macos") {
+                "No supported applications running"
+            } else {
+                "No supported target windows"
+            };
+            menu.append(&MenuItem::new(message, false, None))?;
         }
         menu.append(&PredefinedMenuItem::separator())?;
         let preview = CheckMenuItem::new(
@@ -218,7 +233,7 @@ impl App {
             (
                 "Stop typing · Ctrl+Alt+Escape",
                 Action::Cancel,
-                matches!(self.state, State::Working(Work::Typing)),
+                matches!(self.state, State::Working(Work::Preparing | Work::Typing)),
             ),
             (
                 "Quit",
@@ -272,7 +287,7 @@ impl App {
         self.status = error.to_string();
         self.show(ctx);
     }
-    fn prepare(&mut self, target: Target, ctx: &egui::Context) -> Result<()> {
+    fn prepare(&mut self, destination: Destination, ctx: &egui::Context) -> Result<()> {
         if !matches!(self.state, State::Idle) {
             anyhow::bail!("Another operation is already in progress");
         }
@@ -285,18 +300,51 @@ impl App {
         if text.is_empty() {
             anyhow::bail!("The clipboard is empty after removing the final Return");
         }
-        let pending = Pending { target, text };
-        if self.settings.preview_before_typing {
-            self.state = State::Preview(pending);
-            self.show(ctx);
-        } else {
-            self.start_typing(pending, ctx);
-        }
+        self.cancel.store(false, Ordering::Relaxed);
+        self.state = State::Working(Work::Preparing);
+        let name = match &destination {
+            Destination::Candidate(candidate) => &candidate.name,
+            Destination::Bound(target) => &target.name,
+        };
+        self.status = format!("Preparing {name}…");
+        self.hide(ctx);
+        let tx = self.tx.clone();
+        let cancel = self.cancel.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            // Let the tray/our window close before capturing the target's focus.
+            std::thread::sleep(Duration::from_millis(150));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let target = match destination {
+                    Destination::Candidate(candidate) => {
+                        platform::resolve_target(candidate, &cancel)?
+                    }
+                    Destination::Bound(target) => {
+                        if !platform::is_focused(&target) {
+                            anyhow::bail!("Target lost focus while preparing; try again");
+                        }
+                        target
+                    }
+                };
+                if cancel.load(Ordering::Relaxed) {
+                    anyhow::bail!("Target preparation cancelled");
+                }
+                Ok(Pending { target, text })
+            }))
+            .unwrap_or_else(|_| {
+                Err(anyhow::anyhow!(
+                    "Target preparation failed unexpectedly. No text was typed."
+                ))
+            });
+            let _ = tx.send(Reply::Prepared(result));
+            ctx.request_repaint();
+        });
         self.refresh_menu();
         Ok(())
     }
     fn start_typing(&mut self, pending: Pending, ctx: &egui::Context) {
-        self.cancel.store(false, Ordering::Relaxed);
+        // Only a new preparation resets cancellation; never lose a stop request
+        // racing the worker reply or the preview confirmation.
         self.state = State::Working(Work::Typing);
         self.status = format!("Typing into {}…", pending.target.name);
         self.hide(ctx);
@@ -344,7 +392,7 @@ impl App {
     }
     fn action(&mut self, action: Action, ctx: &egui::Context) {
         let result = match action {
-            Action::Type(target) => self.prepare(target, ctx),
+            Action::Type(destination) => self.prepare(destination, ctx),
             Action::Copy => self.start_capture(ctx),
             Action::Settings => {
                 self.show(ctx);
@@ -407,13 +455,16 @@ impl App {
                         .map(|(_, shortcut)| *shortcut);
                     match shortcut {
                         Some(Shortcut::Type) if matches!(self.state, State::Idle) => {
-                            // Capture the target BEFORE bringing our own preview window to the front.
-                            if let Some(target) = platform::active_target() {
-                                self.action(Action::Type(target), ctx);
-                            } else {
-                                self.status =
+                            // Pin the exact hotkey window before any asynchronous work:
+                            // never retarget a later window, even with preview disabled.
+                            match platform::active_target() {
+                                Ok(Some(target)) => {
+                                    self.action(Action::Type(Destination::Bound(target)), ctx)
+                                }
+                                Ok(None) => self.status =
                                     "Focus a supported target window before pressing Ctrl+Alt+V."
-                                        .into();
+                                        .into(),
+                                Err(error) => self.error(ctx, format!("{error:#}")),
                             }
                         }
                         Some(Shortcut::Copy) if matches!(self.state, State::Idle) => {
@@ -429,6 +480,17 @@ impl App {
         while let Ok(reply) = self.rx.try_recv() {
             self.state = State::Idle;
             match reply {
+                Reply::Prepared(Ok(pending)) => {
+                    if self.cancel.load(Ordering::Relaxed) {
+                        self.status = "Target preparation cancelled. No text was typed.".into();
+                    } else if self.settings.preview_before_typing {
+                        self.state = State::Preview(pending);
+                        self.show(ctx);
+                    } else {
+                        self.start_typing(pending, ctx);
+                    }
+                }
+                Reply::Prepared(Err(error)) => self.error(ctx, format!("{error:#}")),
                 Reply::Typed(Ok(())) => self.status = "Typing complete.".into(),
                 Reply::Typed(Err(error)) => self.error(ctx, format!("{error:#}")),
                 Reply::Captured(Ok(Some(text))) => match self.clipboard.set_text(text) {
@@ -450,11 +512,7 @@ impl App {
         if self.refreshed.elapsed() >= Duration::from_secs(2) {
             self.refreshed = Instant::now();
             let targets = platform::targets();
-            if targets
-                .iter()
-                .map(|t| (&t.name, t.window, t.pid))
-                .ne(self.targets.iter().map(|t| (&t.name, t.window, t.pid)))
-            {
+            if targets != self.targets {
                 self.targets = targets;
                 self.refresh_menu();
             }
@@ -507,15 +565,15 @@ impl eframe::App for App {
                     settings_changed |= ui.add(egui::Slider::new(&mut self.settings.character_delay_ms, 1..=1000).text("Extra delay per character (ms)")).changed();
                     if ui.button("Copy from Screen").clicked() { action = Some(Action::Copy); }
                     ui.separator();
-                    ui.label("Choose a target window:");
+                    ui.label(if cfg!(target_os = "macos") { "Choose a target application:" } else { "Choose a target window:" });
                     egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                        for target in &self.targets { if ui.button(&target.name).clicked() { action = Some(Action::Type(target.clone())); } }
+                        for target in &self.targets { if ui.button(&target.name).clicked() { action = Some(Action::Type(Destination::Candidate(target.clone()))); } }
                         if self.targets.is_empty() { ui.label("Open VS Code, Cursor, Zoom, Teams, or Webex."); }
                     });
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if matches!(self.state, State::Working(Work::Typing)) && ui.button("Stop typing").clicked() { action = Some(Action::Cancel); }
+                    if matches!(self.state, State::Working(Work::Preparing | Work::Typing)) && ui.button("Stop").clicked() { action = Some(Action::Cancel); }
                     if ui.button("Hide to tray").clicked() { self.hide(ctx); }
                     if ui.add_enabled(!matches!(self.state, State::Working(_)), egui::Button::new("Quit")).clicked() { action = Some(Action::Quit); }
                 });

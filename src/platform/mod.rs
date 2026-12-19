@@ -4,6 +4,7 @@ use std::sync::{
     Arc,
 };
 use typer::core::{self, Keyboard};
+pub use typer::targets::TargetCandidate;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -16,6 +17,7 @@ pub use windows::*;
 
 #[derive(Clone, Debug)]
 pub struct Target {
+    #[cfg(target_os = "windows")]
     pub window: u64,
     #[cfg(target_os = "macos")]
     pub focus: Arc<FocusWindow>,
@@ -45,25 +47,4 @@ pub fn type_into(target: Target, text: String, delay: u64, cancel: Arc<AtomicBoo
     // Remote clients may need a little time to restore their keyboard focus.
     std::thread::sleep(std::time::Duration::from_millis(300));
     core::type_text(&mut keyboard, &text, delay)
-}
-
-pub fn allowed_application(identity: &str) -> bool {
-    matches!(
-        identity.to_ascii_lowercase().as_str(),
-        "com.microsoft.vscode"
-            | "com.microsoft.vscodeinsiders"
-            | "com.todesktop.230313m09beyd92"
-            | "us.zoom.xos"
-            | "com.microsoft.teams2"
-            | "com.microsoft.teams"
-            | "com.cisco.webexmeetingsapp"
-            | "code.exe"
-            | "code - insiders.exe"
-            | "cursor.exe"
-            | "zoom.exe"
-            | "ms-teams.exe"
-            | "teams.exe"
-            | "webex.exe"
-            | "ciscocollabhost.exe"
-    )
 }
