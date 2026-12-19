@@ -18,6 +18,9 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, Predefin
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use typer::core::{prepare_text, Settings};
 
+mod view;
+mod wake;
+
 struct Pending {
     target: Target,
     text: String,
@@ -69,6 +72,9 @@ enum Input {
 pub struct App {
     settings: Settings,
     settings_path: PathBuf,
+    page: view::Page,
+    logo: egui::TextureHandle,
+    wake: wake::WakeGuard,
     state: State,
     status: String,
     visible: bool,
@@ -88,6 +94,19 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self> {
+        view::configure(&cc.egui_ctx);
+        let wake = wake::WakeGuard::new(cc)?;
+        let logo_image = image::load_from_memory(include_bytes!("../assets/app.png"))?
+            .resize(96, 96, image::imageops::FilterType::Lanczos3)
+            .into_rgba8();
+        let logo = cc.egui_ctx.load_texture(
+            "app-logo",
+            egui::ColorImage::from_rgba_unmultiplied(
+                [logo_image.width() as usize, logo_image.height() as usize],
+                &logo_image,
+            ),
+            egui::TextureOptions::LINEAR,
+        );
         let settings_path = ProjectDirs::from("", "siryani", "AutoTyper")
             .context("Could not find the user configuration directory")?
             .config_dir()
@@ -126,12 +145,12 @@ impl App {
         // Wake the event loop explicitly: tray/hotkey events must work with a hidden window.
         let (input_tx, input) = mpsc::channel();
         let menu_tx = input_tx.clone();
-        let ctx = cc.egui_ctx.clone();
+        let menu_wake = wake.handle();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             let _ = menu_tx.send(Input::Menu(event.id));
-            ctx.request_repaint();
+            menu_wake.notify();
         }));
-        let ctx = cc.egui_ctx.clone();
+        let hotkey_wake = wake.handle();
         let cancel = Arc::new(AtomicBool::new(false));
         let hotkey_cancel = cancel.clone();
         let stop_id = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Escape).id();
@@ -141,7 +160,7 @@ impl App {
                 hotkey_cancel.store(true, Ordering::Relaxed);
             }
             let _ = input_tx.send(Input::Hotkey(event));
-            ctx.request_repaint();
+            hotkey_wake.notify();
         }));
         let hotkeys = GlobalHotKeyManager::new()?;
         let mut hotkey_actions = Vec::new();
@@ -165,6 +184,9 @@ impl App {
         let mut app = Self {
             settings,
             settings_path,
+            page: view::Page::Preferences,
+            logo,
+            wake,
             state: State::Idle,
             status,
             visible: true,
@@ -191,12 +213,20 @@ impl App {
         let mut actions = Vec::new();
         let info = MenuItem::new("AutoTyper · Ctrl+Alt+V to type", false, None);
         menu.append(&info)?;
-        let copy = MenuItem::new("Copy from Screen · Ctrl+Alt+C", !busy, None);
+        let copy = MenuItem::with_id("typer.copy", "Copy from Screen · Ctrl+Alt+C", !busy, None);
         actions.push((copy.id().clone(), Action::Copy));
         menu.append(&copy)?;
         menu.append(&PredefinedMenuItem::separator())?;
         for target in &self.targets {
-            let item = MenuItem::new(&target.name, !busy, None);
+            let item = MenuItem::with_id(
+                format!(
+                    "typer.target.{}.{}.{}",
+                    target.pid, target.window, target.identity
+                ),
+                &target.name,
+                !busy,
+                None,
+            );
             actions.push((
                 item.id().clone(),
                 Action::Type(Destination::Candidate(target.clone())),
@@ -212,7 +242,8 @@ impl App {
             menu.append(&MenuItem::new(message, false, None))?;
         }
         menu.append(&PredefinedMenuItem::separator())?;
-        let preview = CheckMenuItem::new(
+        let preview = CheckMenuItem::with_id(
+            "typer.preview",
             "Preview before typing",
             !busy,
             self.settings.preview_before_typing,
@@ -220,7 +251,8 @@ impl App {
         );
         actions.push((preview.id().clone(), Action::PreviewToggle));
         menu.append(&preview)?;
-        let final_return = CheckMenuItem::new(
+        let final_return = CheckMenuItem::with_id(
+            "typer.final-return",
             "Remove final Return",
             !busy,
             self.settings.remove_final_return,
@@ -228,20 +260,29 @@ impl App {
         );
         actions.push((final_return.id().clone(), Action::ReturnToggle));
         menu.append(&final_return)?;
-        for (label, action, enabled) in [
-            ("Settings / Status", Action::Settings, true),
+        // Stable IDs matter: a native popup can still emit an event from its
+        // previous menu after a worker completion has rebuilt the current menu.
+        for (id, label, action, enabled) in [
             (
+                "typer.settings",
+                "Settings / Status",
+                Action::Settings,
+                true,
+            ),
+            (
+                "typer.stop",
                 "Stop typing · Ctrl+Alt+Escape",
                 Action::Cancel,
                 matches!(self.state, State::Working(Work::Preparing | Work::Typing)),
             ),
             (
+                "typer.quit",
                 "Quit",
                 Action::Quit,
                 !matches!(self.state, State::Working(_)),
             ),
         ] {
-            let item = MenuItem::new(label, enabled, None);
+            let item = MenuItem::with_id(id, label, enabled, None);
             actions.push((item.id().clone(), action));
             menu.append(&item)?;
         }
@@ -310,7 +351,7 @@ impl App {
         self.hide(ctx);
         let tx = self.tx.clone();
         let cancel = self.cancel.clone();
-        let ctx = ctx.clone();
+        let wake = self.wake.handle();
         std::thread::spawn(move || {
             // Let the tray/our window close before capturing the target's focus.
             std::thread::sleep(Duration::from_millis(150));
@@ -337,7 +378,7 @@ impl App {
                 ))
             });
             let _ = tx.send(Reply::Prepared(result));
-            ctx.request_repaint();
+            wake.notify();
         });
         self.refresh_menu();
         Ok(())
@@ -351,7 +392,7 @@ impl App {
         let tx = self.tx.clone();
         let cancel = self.cancel.clone();
         let delay = self.settings.character_delay_ms;
-        let ctx = ctx.clone();
+        let wake = self.wake.handle();
         std::thread::spawn(move || {
             // Allow the preview or tray menu to disappear before activating the target.
             std::thread::sleep(Duration::from_millis(250));
@@ -364,7 +405,7 @@ impl App {
                 ))
             });
             let _ = tx.send(Reply::Typed(result));
-            ctx.request_repaint();
+            wake.notify();
         });
         self.refresh_menu();
     }
@@ -376,7 +417,7 @@ impl App {
         self.status = "Drag a rectangle around text. Escape cancels.".into();
         self.hide(ctx);
         let tx = self.tx.clone();
-        let ctx = ctx.clone();
+        let wake = self.wake.handle();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             let result = std::panic::catch_unwind(platform::copy_screen).unwrap_or_else(|_| {
@@ -385,7 +426,7 @@ impl App {
                 ))
             });
             let _ = tx.send(Reply::Captured(result));
-            ctx.request_repaint();
+            wake.notify();
         });
         self.refresh_menu();
         Ok(())
@@ -395,6 +436,17 @@ impl App {
             Action::Type(destination) => self.prepare(destination, ctx),
             Action::Copy => self.start_capture(ctx),
             Action::Settings => {
+                self.page = view::Page::Preferences;
+                if matches!(self.state, State::Preview(_)) {
+                    self.state = State::Idle;
+                    self.status = "Preview cancelled. No text was typed.".into();
+                    self.refresh_menu();
+                }
+                // Opening our window changes focus. Stop first, and let the worker
+                // release owned keys before its completion re-enables controls.
+                if matches!(self.state, State::Working(Work::Preparing | Work::Typing)) {
+                    self.cancel.store(true, Ordering::Relaxed);
+                }
                 self.show(ctx);
                 Ok(())
             }
@@ -523,7 +575,11 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
-        ctx.request_repaint_after(Duration::from_millis(100));
+        ctx.request_repaint_after(if self.visible {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(2)
+        });
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if matches!(self.state, State::Preview(_)) {
@@ -535,73 +591,7 @@ impl eframe::App for App {
         if !self.visible {
             return;
         }
-        let mut confirm = false;
-        let mut cancel = false;
-        let mut action = None;
-        let mut settings_changed = false;
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if let State::Preview(pending) = &self.state {
-                ui.heading("Confirm AutoType");
-                ui.label(format!("Target: {}", pending.target.name));
-                ui.label(format!("{} characters. Review carefully: text is sent as keystrokes, including Returns.", pending.text.chars().count()));
-                ui.add_space(8.0);
-                egui::ScrollArea::both().max_height((ui.available_height()-60.0).max(100.0)).show(ui, |ui| {
-                    let mut readonly = pending.text.as_str();
-                    ui.add(egui::TextEdit::multiline(&mut readonly).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
-                });
-                ui.separator();
-                ui.horizontal(|ui| { confirm = ui.button("Type Text").clicked(); cancel = ui.button("Cancel").clicked(); });
-                cancel |= ctx.input(|i| i.key_pressed(egui::Key::Escape));
-            } else {
-                ui.heading("AutoTyper");
-                ui.label("Clipboard → physical keystrokes, with on-device screen OCR.");
-                ui.label("Ctrl+Alt+V: type · Ctrl+Alt+C: copy screen · Ctrl+Alt+Escape: stop");
-                ui.small("On macOS, Alt is Option. Use English (US) on the remote computer.");
-                ui.separator();
-                if !self.status.is_empty() { ui.label(&self.status); ui.separator(); }
-                ui.add_enabled_ui(matches!(self.state, State::Idle), |ui| {
-                    settings_changed |= ui.checkbox(&mut self.settings.preview_before_typing, "Preview before typing").changed();
-                    settings_changed |= ui.checkbox(&mut self.settings.remove_final_return, "Remove exactly one final Return").changed();
-                    settings_changed |= ui.add(egui::Slider::new(&mut self.settings.character_delay_ms, 1..=1000).text("Extra delay per character (ms)")).changed();
-                    if ui.button("Copy from Screen").clicked() { action = Some(Action::Copy); }
-                    ui.separator();
-                    ui.label(if cfg!(target_os = "macos") { "Choose a target application:" } else { "Choose a target window:" });
-                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                        for target in &self.targets { if ui.button(&target.name).clicked() { action = Some(Action::Type(Destination::Candidate(target.clone()))); } }
-                        if self.targets.is_empty() { ui.label("Open VS Code, Cursor, Zoom, Teams, or Webex."); }
-                    });
-                });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if matches!(self.state, State::Working(Work::Preparing | Work::Typing)) && ui.button("Stop").clicked() { action = Some(Action::Cancel); }
-                    if ui.button("Hide to tray").clicked() { self.hide(ctx); }
-                    if ui.add_enabled(!matches!(self.state, State::Working(_)), egui::Button::new("Quit")).clicked() { action = Some(Action::Quit); }
-                });
-                #[cfg(target_os = "macos")]
-                {
-                    ui.small("Allow Accessibility and Screen Recording in System Settings → Privacy & Security. Restart after granting permission.");
-                    ui.horizontal(|ui| {
-                        if ui.button("Accessibility Settings").clicked() { action = Some(Action::OpenPrivacy(false)); }
-                        if ui.button("Screen Recording Settings").clicked() { action = Some(Action::OpenPrivacy(true)); }
-                    });
-                }
-                #[cfg(target_os = "windows")]
-                ui.small("Windows blocks injection into elevated apps. OCR requires an installed Windows OCR language.");
-            }
-        });
-        if settings_changed {
-            self.save_settings();
-        }
-        if confirm {
-            if let State::Preview(pending) = std::mem::replace(&mut self.state, State::Idle) {
-                self.start_typing(pending, ctx);
-            }
-        } else if cancel {
-            self.action(Action::Cancel, ctx);
-        }
-        if let Some(action) = action {
-            self.action(action, ctx);
-        }
+        self.render(ctx);
     }
 }
 

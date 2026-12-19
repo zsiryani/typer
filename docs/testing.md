@@ -26,6 +26,8 @@ Cross-checks are not executable builds or runtime tests. Linking macOS bundles r
 
 - [ ] Settings window opens; tray icon/menu remain usable after hiding/closing it.
 - [ ] All three global shortcuts work while AutoTyper is hidden.
+- [ ] Preferences / Applications tabs, cards, switches, and preview fit at the minimum window size and high DPI; long target names/status messages do not hide actions.
+- [ ] Toggle switches work with mouse and keyboard focus; preview remains selectable but read-only.
 - [ ] Shortcut registration conflicts produce a useful status message.
 - [ ] Starting a second copy fails to register duplicate shortcuts rather than silently pretending success. Quit the extra instance before testing typing.
 - [ ] Target list updates after applications launch, exit, or change windows.
@@ -74,6 +76,13 @@ Record client/OS versions and results for Zoom, new Teams, Webex, and any remote
 
 - [ ] Test Windows 10 and Windows 11 with the native MSVC build.
 - [ ] Portable EXE starts without a console; tray icon is visible in light and dark themes.
+- [ ] Hide AutoTyper, run typing to completion, and verify tray items unlock without first showing the settings window.
+- [ ] While typing, select Settings / Status: it opens Preferences, stops typing safely, and enables controls after cleanup.
+- [ ] Leave the tray popup open as a run completes, then click Settings: the command still dispatches despite the intervening menu rebuild.
+- [ ] Stop via the hotkey while hidden: the worker reply is consumed and the tray returns to Idle.
+- [ ] Launch/exit supported apps with AutoTyper hidden: the target menu still refreshes.
+- [ ] Worker completion while hidden does not show/focus the settings window on a successful run.
+- [ ] Native hidden-window wake regression test and headless preference-rendering test pass in CI.
 - [ ] Non-elevated targets work; elevated targets fail without continuing to inject input.
 - [ ] Screen overlay handles leftward/upward drags, Escape, right-click, and tiny selections.
 - [ ] Selection works across monitors, negative desktop coordinates, and mixed-DPI displays.

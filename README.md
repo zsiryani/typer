@@ -12,7 +12,7 @@ This branch rewrites the application in **Rust**, using **egui/eframe** for prev
 - **Ctrl+Alt+V:** type the clipboard into the active supported target. On macOS, Alt is Option.
 - **Ctrl+Alt+C:** drag a screen region and copy its recognized text.
 - **Ctrl+Alt+Escape:** stop typing. Escape cancels a preview or screen selection.
-- Read-only clipboard preview, enabled by default.
+- Modern dark settings window with Preferences / Applications tabs, rounded cards, toggle switches, and a read-only clipboard preview enabled by default.
 - Normalize CRLF/CR to LF; optionally remove **exactly one** final Return.
 - Physical US-keyboard events for printable ASCII, Return, and Tab, including explicit Shift transitions.
 - Unicode fallback for other characters, intended for compatible local applications.
@@ -47,7 +47,7 @@ On macOS or Windows:
 cargo run --locked --release
 ```
 
-The settings window opens on startup. Close it or choose **Hide to tray** to keep the utility running. Choose **Quit** from the tray to exit; during typing, stop first and wait for key cleanup.
+The settings window opens on startup. Preferences and delivery speed are on **Preferences**; target selection is on **Applications**. Close it or choose **Hide to tray** to keep the utility running. Choose **Quit** from the tray to exit; during typing, stop first and wait for key cleanup. **Settings / Status** remains available during typing; opening it stops typing safely before controls unlock. Native tray menus retain OS-controlled styling.
 
 On macOS, use the app bundle below for stable permission management. A terminal-launched development binary can have different privacy-permission behavior.
 

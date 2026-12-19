@@ -3,7 +3,9 @@
 ## Layout
 
 - `src/core.rs`: text normalization, persisted settings schema, USB HID-based US key planning, cancellable typing, and key cleanup. Independent of desktop APIs.
-- `src/ui.rs`: egui preview/settings, native tray menus, clipboard, shortcut registration, persisted settings, and operation coordination.
+- `src/ui.rs`: native tray menus, clipboard, shortcut registration, persisted settings, and operation coordination.
+- `src/ui/view.rs`: themed egui settings/preview, Preferences and Applications tabs, cards, and keyboard-focusable toggle controls.
+- `src/ui/wake.rs`: cross-thread UI notifications and the hidden-Windows-window wakeup/heartbeat.
 - `src/targets.rs`: pure application-metadata discovery and allowlist. A discoverable candidate is separate from a verified keyboard destination.
 - `src/platform/mod.rs`: target identity and shared activation/typing orchestration.
 - `src/platform/macos.rs`: AppKit application discovery, Accessibility window identity, CoreGraphics injection, system region selection, and Apple Vision OCR. No Swift helper is required.
@@ -24,7 +26,11 @@ Idle → Capturing → Idle
 
 Only Idle accepts a new typing or capture request. Preparation snapshots clipboard text and resolves a tray-selected candidate to a verified native window on a worker; on macOS this can activate the selected application before preview. Hotkeys instead pin the exact foreground window immediately, before asynchronous work, and refuse a later window rather than silently retargeting it, including with preview disabled. Preview retains that exact target identity and text, so later clipboard changes do not replace the text being reviewed. Closing/cancelling preview drops that pending request. A stop request during preparation is not reset when a worker finishes or the preview is confirmed.
 
-Menu and global-hotkey callbacks send messages to the UI and explicitly wake egui. The stop hotkey also sets an atomic cancellation flag immediately. Workers send completion messages and wake egui; they do not manipulate UI objects or the clipboard.
+Tray item IDs are stable across menu rebuilds, so commands from an already-open native popup still dispatch after a worker completion replaces the current menu. Menu and global-hotkey callbacks send messages to the UI and explicitly wake egui. The stop hotkey also sets an atomic cancellation flag immediately. Workers send completion messages and wake egui; they do not manipulate UI objects or the clipboard.
+
+On Windows, egui repaint requests alone can leave a hidden Win32 window without a WM_PAINT dispatch. The wake helper posts an asynchronous WM_PAINT to this process's own window so winit/eframe can run the update loop without showing it or stealing target focus. A 500 ms heartbeat also keeps discovery/operation state progressing while hidden. Shutdown stops the heartbeat and prevents retained callback/worker handles from posting more messages. A native regression test verifies a hidden window receives notification without becoming visible.
+
+Settings / Status remains available during typing. Opening it explicitly cancels preparation/typing before focusing our UI, then lets the worker release keys and report completion. The main thread consumes that reply and unlocks controls. Opening Settings during preview cancels that pending preview. Other operation-changing actions and Quit stay disabled while a worker is active.
 
 Typing waits for target activation, then waits up to three seconds for trigger modifiers to be released. The core checks cancellation and focus before a new key press, after Shift transitions, and after releasing keys. A delivery guard tracks owned keys and releases them on all normal/error/cancellation exits and during unwinding. Release is best-effort: an OS refusing injection can also refuse cleanup.
 

@@ -20,8 +20,8 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("AutoTyper")
             .with_icon(icon)
-            .with_inner_size([620.0, 480.0])
-            .with_min_inner_size([420.0, 300.0]),
+            .with_inner_size([760.0, 700.0])
+            .with_min_inner_size([620.0, 540.0]),
         ..Default::default()
     };
     eframe::run_native(
