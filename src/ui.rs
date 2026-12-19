@@ -17,6 +17,7 @@ use std::{
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use typer::core::{prepare_text, Settings};
+use typer::permissions::PermissionStatus;
 
 mod view;
 mod wake;
@@ -48,6 +49,8 @@ enum Action {
     Settings,
     #[cfg(target_os = "macos")]
     OpenPrivacy(bool),
+    #[cfg(target_os = "macos")]
+    RefreshPermissions,
     PreviewToggle,
     ReturnToggle,
     Cancel,
@@ -72,6 +75,7 @@ enum Input {
 pub struct App {
     settings: Settings,
     settings_path: PathBuf,
+    permissions: PermissionStatus,
     page: view::Page,
     logo: egui::TextureHandle,
     wake: wake::WakeGuard,
@@ -177,19 +181,20 @@ impl App {
                 }
             }
         }
-        if let Err(error) = platform::permissions() {
-            status.push_str(&format!("\n{error}"));
-        }
+        let permissions = platform::permission_status();
+        cc.egui_ctx
+            .send_viewport_cmd(ViewportCommand::Visible(false));
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             settings,
             settings_path,
+            permissions,
             page: view::Page::Preferences,
             logo,
             wake,
             state: State::Idle,
             status,
-            visible: true,
+            visible: false,
             quitting: false,
             targets: platform::targets(),
             refreshed: Instant::now(),
@@ -211,6 +216,35 @@ impl App {
         let menu = Menu::new();
         let busy = !matches!(self.state, State::Idle);
         let mut actions = Vec::new();
+        #[cfg(target_os = "macos")]
+        let mut warning_indices = Vec::new();
+        #[cfg(target_os = "macos")]
+        {
+            for (granted, id, label, screen) in [
+                (
+                    self.permissions.accessibility,
+                    "typer.permission.accessibility",
+                    "Accessibility required — Open Settings",
+                    false,
+                ),
+                (
+                    self.permissions.screen_recording,
+                    "typer.permission.screen",
+                    "Screen Recording required for OCR — Open Settings",
+                    true,
+                ),
+            ] {
+                if !granted {
+                    warning_indices.push(menu.items().len());
+                    let item = MenuItem::with_id(id, label, true, None);
+                    actions.push((item.id().clone(), Action::OpenPrivacy(screen)));
+                    menu.append(&item)?;
+                }
+            }
+            if !warning_indices.is_empty() {
+                menu.append(&PredefinedMenuItem::separator())?;
+            }
+        }
         let info = MenuItem::new("AutoTyper · Ctrl+Alt+V to type", false, None);
         menu.append(&info)?;
         let copy = MenuItem::with_id("typer.copy", "Copy from Screen · Ctrl+Alt+C", !busy, None);
@@ -269,6 +303,13 @@ impl App {
                 Action::Settings,
                 true,
             ),
+            #[cfg(target_os = "macos")]
+            (
+                "typer.permissions.refresh",
+                "Check Permissions Again",
+                Action::RefreshPermissions,
+                true,
+            ),
             (
                 "typer.stop",
                 "Stop typing · Ctrl+Alt+Escape",
@@ -286,6 +327,8 @@ impl App {
             actions.push((item.id().clone(), action));
             menu.append(&item)?;
         }
+        #[cfg(target_os = "macos")]
+        platform::highlight_permission_warnings(&menu, &warning_indices);
         self.tray.set_menu(Some(Box::new(menu)));
         self.menu_actions = actions;
         Ok(())
@@ -454,6 +497,12 @@ impl App {
             Action::OpenPrivacy(screen_recording) => {
                 platform::open_privacy_settings(screen_recording)
             }
+            #[cfg(target_os = "macos")]
+            Action::RefreshPermissions => {
+                self.permissions = platform::permission_status();
+                self.refresh_menu();
+                Ok(())
+            }
             Action::PreviewToggle => {
                 if matches!(self.state, State::Idle) {
                     self.settings.preview_before_typing = !self.settings.preview_before_typing;
@@ -563,8 +612,11 @@ impl App {
         }
         if self.refreshed.elapsed() >= Duration::from_secs(2) {
             self.refreshed = Instant::now();
+            let permissions = platform::permission_status();
+            let permissions_changed = permissions != self.permissions;
+            self.permissions = permissions;
             let targets = platform::targets();
-            if targets != self.targets {
+            if targets != self.targets || permissions_changed {
                 self.targets = targets;
                 self.refresh_menu();
             }
@@ -589,6 +641,9 @@ impl eframe::App for App {
             self.hide(ctx);
         }
         if !self.visible {
+            // eframe initially reveals the root after its first paint. Reissue
+            // our tray-only visibility so startup never leaves Settings open.
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             return;
         }
         self.render(ctx);

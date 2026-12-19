@@ -11,6 +11,7 @@ const TEXT: Color32 = Color32::from_rgb(235, 241, 250);
 const MUTED: Color32 = Color32::from_rgb(151, 167, 193);
 const ACCENT: Color32 = Color32::from_rgb(102, 151, 255);
 const SUCCESS: Color32 = Color32::from_rgb(77, 212, 178);
+const DANGER: Color32 = Color32::from_rgb(255, 112, 124);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
@@ -122,6 +123,28 @@ fn option(ui: &mut egui::Ui, title: &str, detail: &str, value: &mut bool) -> boo
     });
     changed
 }
+#[cfg(target_os = "macos")]
+fn permission_banner(
+    ui: &mut egui::Ui,
+    permissions: typer::permissions::PermissionStatus,
+) -> Option<Action> {
+    let mut action = None;
+    Frame::new().fill(Color32::from_rgb(49, 25, 36)).stroke(Stroke::new(1.0_f32, DANGER.gamma_multiply(0.5)))
+        .corner_radius(12).inner_margin(16).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Permissions need attention").strong().color(DANGER));
+            if !permissions.accessibility { ui.label("Accessibility is required to type and inspect target windows."); }
+            if !permissions.screen_recording { ui.label("Screen Recording is required for Copy from Screen."); }
+            muted(ui, "Allow this installed AutoTyper app in Privacy & Security. After replacing an ad-hoc-signed build, you may need to remove and re-add its permission entry.");
+            ui.horizontal_wrapped(|ui| {
+                if !permissions.accessibility && ui.button("Fix Accessibility").clicked() { action = Some(Action::OpenPrivacy(false)); }
+                if !permissions.screen_recording && ui.button("Fix Screen Recording").clicked() { action = Some(Action::OpenPrivacy(true)); }
+                if ui.button("Check again").clicked() { action = Some(Action::RefreshPermissions); }
+            });
+        });
+    action
+}
+
 fn preferences(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
     let mut changed = false;
     card().show(ui, |ui| {
@@ -237,6 +260,7 @@ impl App {
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (label, color) = match &self.state {
+                        State::Idle if self.permissions.needs_attention() => ("Permissions needed", DANGER),
                         State::Idle => ("Ready", SUCCESS),
                         State::Preview(_) => ("Review", ACCENT),
                         State::Working(Work::Preparing) => ("Preparing", ACCENT),
@@ -271,6 +295,11 @@ impl App {
                 });
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    #[cfg(target_os = "macos")]
+                    if self.permissions.needs_attention() {
+                        if let Some(permission_action) = permission_banner(ui, self.permissions) { action = Some(permission_action); }
+                        ui.add_space(6.0);
+                    }
                     if !self.status.is_empty() {
                         Frame::new().fill(Color32::from_rgb(25, 40, 61)).corner_radius(10).inner_margin(12).show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -366,5 +395,27 @@ mod tests {
         );
         assert!(!output.shapes.is_empty());
         assert!(settings.preview_before_typing);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn missing_permissions_render_a_red_warning_without_opening_settings() {
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(permission_banner(
+                    ui,
+                    typer::permissions::PermissionStatus {
+                        accessibility: false,
+                        screen_recording: false,
+                    }
+                )
+                .is_none());
+            });
+        });
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::epaint::Shape::Rect(rect) if rect.fill == Color32::from_rgb(49, 25, 36)
+        )));
     }
 }

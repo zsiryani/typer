@@ -7,6 +7,7 @@
 - `src/ui/view.rs`: themed egui settings/preview, Preferences and Applications tabs, cards, and keyboard-focusable toggle controls.
 - `src/ui/wake.rs`: cross-thread UI notifications and the hidden-Windows-window wakeup/heartbeat.
 - `src/targets.rs`: pure application-metadata discovery and allowlist. A discoverable candidate is separate from a verified keyboard destination.
+- `src/permissions.rs`: permission snapshot/attention model, shared by tray warnings and the Settings banner.
 - `src/platform/mod.rs`: target identity and shared activation/typing orchestration.
 - `src/platform/macos.rs`: AppKit application discovery, Accessibility window identity, CoreGraphics injection, system region selection, and Apple Vision OCR. No Swift helper is required.
 - `src/platform/windows.rs`: Win32 window/process discovery, scan-code injection, region-selection overlay, GDI capture, and WinRT OCR.
@@ -15,6 +16,8 @@
 - `legacy/macos/`: archived Swift implementation, tests, Xcode project, and previous workflow.
 
 ## Event and operation model
+
+The application starts with its root viewport hidden and inactive and keeps Settings closed until explicitly requested (or an operation/preview needs UI). The update loop reissues hidden visibility to override eframe's initial first-paint reveal. Missing permissions at launch are reported through the tray, not by opening Settings.
 
 The main thread owns the UI, tray, clipboard, settings, and state machine:
 
@@ -59,6 +62,12 @@ These checks are not atomic with global input injection and do not detect a chan
 macOS reuses the native interactive selector and Apple Vision, preserving local recognition and language detection. A scoped temporary image is deleted on success, cancellation, or error.
 
 Windows runs a temporary native topmost, translucent overlay across the virtual desktop. Mouse positions are physical desktop coordinates. Escape/right-click cancel. The overlay is destroyed before capturing the selected area; recognition uses a WinRT MTA worker and Windows OCR languages. GDI resources and WinRT initialization use scoped cleanup. There is no screenshot file on Windows.
+
+## Permission feedback
+
+macOS snapshots `AXIsProcessTrusted` and `CGPreflightScreenCaptureAccess` without requesting grants or showing dialogs. The main thread refreshes the snapshot every two seconds and rebuilds the menu when it changes. Missing Accessibility/Screen Recording grants produce clickable, red native menu rows with stable IDs. Muda's native NSMenu handle is borrowed only on the main thread; an NSAttributedString with systemRedColor styles those warnings. The Settings view uses the same snapshot for a red banner and fix/recheck buttons. Explicit Check Permissions Again also refreshes the snapshot without showing our window. This diagnoses revoked grants; it does not bypass TCC or fix ad-hoc signing.
+
+Windows does not require these macOS privacy grants. UIPI and Windows OCR language availability continue to be handled by the relevant operations.
 
 ## Configuration
 

@@ -27,6 +27,15 @@ use windows::{
     },
 };
 
+pub fn permission_status() -> typer::permissions::PermissionStatus {
+    // Win32 input/capture do not use macOS-style privacy grants. UIPI and OCR
+    // language availability are still checked/reported by the relevant operation.
+    typer::permissions::PermissionStatus {
+        accessibility: true,
+        screen_recording: true,
+    }
+}
+
 pub fn permissions() -> Result<()> {
     Ok(())
 }

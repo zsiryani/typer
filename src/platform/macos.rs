@@ -14,6 +14,7 @@ use std::{
     },
 };
 use typer::core::{Key, Keyboard, SHIFT};
+use typer::permissions::PermissionStatus;
 
 type CF = *const c_void;
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -38,6 +39,45 @@ extern "C" {
     fn CFRelease(value: CF);
     fn CFEqual(a: CF, b: CF) -> u8;
     static kCFBooleanTrue: CF;
+}
+
+pub fn permission_status() -> PermissionStatus {
+    PermissionStatus {
+        accessibility: unsafe { AXIsProcessTrusted() },
+        screen_recording: unsafe { CGPreflightScreenCaptureAccess() },
+    }
+}
+
+/// Muda exposes the native NSMenu through ContextMenu. Borrow it only on the
+/// UI thread, then apply attributed text to the warning rows, like the Swift UI.
+pub fn highlight_permission_warnings(menu: &tray_icon::menu::Menu, indices: &[usize]) {
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{NSColor, NSForegroundColorAttributeName, NSMenu};
+    use objc2_foundation::{NSAttributedString, NSAttributedStringKey};
+    use tray_icon::menu::ContextMenu;
+    if objc2::MainThreadMarker::new().is_none() {
+        return;
+    }
+    unsafe {
+        let Some(native) = (menu.ns_menu() as *const NSMenu).as_ref() else {
+            return;
+        };
+        let color = NSColor::systemRedColor();
+        let attributes = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(
+            &[NSForegroundColorAttributeName],
+            &[color.as_ref()],
+        );
+        for &index in indices {
+            if let Some(item) = native.itemAtIndex(index as isize) {
+                let title = NSAttributedString::initWithString_attributes(
+                    NSAttributedString::alloc(),
+                    &item.title(),
+                    Some(&attributes),
+                );
+                item.setAttributedTitle(Some(&title));
+            }
+        }
+    }
 }
 
 pub fn permissions() -> Result<()> {

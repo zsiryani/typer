@@ -24,7 +24,7 @@ Cross-checks are not executable builds or runtime tests. Linking macOS bundles r
 
 ## Both platforms
 
-- [ ] Settings window opens; tray icon/menu remain usable after hiding/closing it.
+- [ ] Launching the application stays in the tray/menu bar, without opening Settings or stealing focus. Settings / Status explicitly opens the window; hiding/closing it leaves the tray usable.
 - [ ] All three global shortcuts work while AutoTyper is hidden.
 - [ ] Preferences / Applications tabs, cards, switches, and preview fit at the minimum window size and high DPI; long target names/status messages do not hide actions.
 - [ ] Toggle switches work with mouse and keyboard focus; preview remains selectable but read-only.
@@ -71,6 +71,10 @@ Record client/OS versions and results for Zoom, new Teams, Webex, and any remote
 - [ ] Clipboard remains unchanged on cancellation/no recognized text.
 - [ ] Temporary `typer-screen-*` directories and their images are removed after recognition or failure.
 - [ ] Replacing an ad-hoc-signed app gives actionable permission recovery instructions.
+- [ ] Revoke Accessibility, Screen Recording, and both: the corresponding warnings appear in red at the top of the tray menu and in the Settings banner.
+- [ ] Clicking each warning opens the correct System Settings privacy pane, not our Settings window.
+- [ ] Check Permissions Again updates warnings without opening our Settings; granting/revoking permissions also updates automatically within a few seconds (restart where macOS requires it).
+- [ ] An app update with invalidated grants launches quietly with tray warnings, not a settings popup.
 
 ## Windows
 

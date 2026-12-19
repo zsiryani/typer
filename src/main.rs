@@ -19,6 +19,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("AutoTyper")
+            .with_visible(false)
+            .with_active(false)
             .with_icon(icon)
             .with_inner_size([760.0, 700.0])
             .with_min_inner_size([620.0, 540.0]),

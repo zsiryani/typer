@@ -18,6 +18,7 @@ This branch rewrites the application in **Rust**, using **egui/eframe** for prev
 - Unicode fallback for other characters, intended for compatible local applications.
 - 10 ms between key/modifier transitions, plus a configurable per-character delay (20 ms by default).
 - One operation at a time; window-focus checks during typing; release of held keys on cancellation and errors.
+- Live red macOS permission warnings in the tray menu and Settings, with shortcuts to fix Accessibility and Screen Recording permissions.
 - Local settings persistence. Clipboard contents are not saved to settings or logged.
 
 ## Requirements
@@ -29,7 +30,7 @@ This branch rewrites the application in **Rust**, using **egui/eframe** for prev
 - **Screen Recording** permission for screen OCR.
 - Xcode Command Line Tools and current stable Rust to build.
 
-Install the bundled app in a stable location, then enable it in **System Settings → Privacy & Security → Accessibility / Screen Recording**. Restart after granting permission. Replacing an ad-hoc-signed build may require removing and re-adding its permission entries.
+Install the bundled app in a stable location, then enable it in **System Settings → Privacy & Security → Accessibility / Screen Recording**. Restart after granting permission. Replacing an ad-hoc-signed build may require removing and re-adding its permission entries. Missing grants appear as red, clickable warnings at the top of the tray menu. Status is rechecked automatically; **Check Permissions Again** also refreshes it without opening our Settings window.
 
 ### Windows
 
@@ -47,7 +48,7 @@ On macOS or Windows:
 cargo run --locked --release
 ```
 
-The settings window opens on startup. Preferences and delivery speed are on **Preferences**; target selection is on **Applications**. Close it or choose **Hide to tray** to keep the utility running. Choose **Quit** from the tray to exit; during typing, stop first and wait for key cleanup. **Settings / Status** remains available during typing; opening it stops typing safely before controls unlock. Native tray menus retain OS-controlled styling.
+AutoTyper starts quietly in the menu bar / system tray; it does **not** open Settings at launch. Choose **Settings / Status** from the tray when needed. Preferences and delivery speed are on **Preferences**; target selection is on **Applications**. Close it or choose **Hide to tray** to keep the utility running. Choose **Quit** from the tray to exit; during typing, stop first and wait for key cleanup. **Settings / Status** remains available during typing; opening it stops typing safely before controls unlock. Native tray menus retain OS-controlled styling.
 
 On macOS, use the app bundle below for stable permission management. A terminal-launched development binary can have different privacy-permission behavior.
 
